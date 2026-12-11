@@ -825,6 +825,7 @@ public class GamepadView extends PickList {
      */
 
     private final SparseIntArray mPointers = new SparseIntArray();
+    private final int[] mKeyTouchTarget = new int[PadLayout.N];
 
     private final Paint mStickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBtnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1509,6 +1510,7 @@ public class GamepadView extends PickList {
     public GamepadView(Context context, Sink sink) {
         super(context);
         mSink = sink;
+        java.util.Arrays.fill(mKeyTouchTarget, NONE);
         for (int i = 0; i < T_COUNT; i++) {
             mToolRects[i] = new RectF();
         }
@@ -2251,6 +2253,20 @@ public class GamepadView extends PickList {
         return NONE;
     }
 
+    private boolean isSwipeTarget(int elem) {
+        return elem >= 0 && elem < PadLayout.N
+                && !PadLayout.isUiButton(elem)
+                && !PadLayout.isMouseSlot(elem);
+    }
+
+    private int swipeTargetAt(float x, float y) {
+        int elem = hitElement(x, y);
+        if (elem == NONE) {
+            elem = hitFloatStick(x, y);
+        }
+        return isSwipeTarget(elem) ? elem : NONE;
+    }
+
     /**
      * 统一的按钮命中判定，跟着形状走。
      *
@@ -2283,6 +2299,11 @@ public class GamepadView extends PickList {
     private boolean elemBusy(int elem) {
         for (int i = 0; i < mPointers.size(); i++) {
             if (mPointers.valueAt(i) == elem) {
+                return true;
+            }
+        }
+        for (int target : mKeyTouchTarget) {
+            if (target == elem) {
                 return true;
             }
         }
@@ -2653,17 +2674,36 @@ public class GamepadView extends PickList {
         float y = rawY - (float) mViewOffY;
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                if (mKeyTouchTarget[elem] != NONE) {
+                    onUp(mKeyTouchTarget[elem]);
+                }
+                mKeyTouchTarget[elem] = elem;
                 mDownX = x;
                 mDownY = y;
                 mMoved = false;
                 onDown(elem, x, y);
                 break;
-            case MotionEvent.ACTION_MOVE:
-                onMove(elem, x, y);
+            case MotionEvent.ACTION_MOVE: {
+                int active = mKeyTouchTarget[elem];
+                int next = swipeTargetAt(x, y);
+                if (active != NONE && next != NONE && next != active
+                        && isSwipeTarget(active) && !elemBusy(next)) {
+                    onUp(active);
+                    mKeyTouchTarget[elem] = next;
+                    onDown(next, x, y);
+                    active = next;
+                }
+                if (active != NONE) {
+                    onMove(active, x, y);
+                }
                 break;
+            }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                onUp(elem);
+                if (mKeyTouchTarget[elem] != NONE) {
+                    onUp(mKeyTouchTarget[elem]);
+                    mKeyTouchTarget[elem] = NONE;
+                }
                 break;
             default:
                 return;
@@ -2682,6 +2722,18 @@ public class GamepadView extends PickList {
     public void releaseKeyWindowTouches() {
         if (mLayout == null) {
             return;
+        }
+        for (int i = 0; i < PadLayout.N; i++) {
+            int target = mKeyTouchTarget[i];
+            if (target == NONE) {
+                continue;
+            }
+            if (PadLayout.isUiButton(target)) {
+                mDown[target] = 0;
+            } else {
+                onUp(target);
+            }
+            mKeyTouchTarget[i] = NONE;
         }
         for (int i = 0; i < PadLayout.N; i++) {
             if (mDown[i] == 0) {
@@ -3089,7 +3141,17 @@ public class GamepadView extends PickList {
                     int id = e.getPointerId(i);
                     int elem = mPointers.get(id, NONE);
                     if (elem != NONE) {
-                        onMove(elem, e.getX(i), e.getY(i));
+                        float x = e.getX(i);
+                        float y = e.getY(i);
+                        int next = swipeTargetAt(x, y);
+                        if (next != NONE && next != elem
+                                && isSwipeTarget(elem) && !elemBusy(next)) {
+                            onUp(elem);
+                            onDown(next, x, y);
+                            mPointers.put(id, next);
+                            elem = next;
+                        }
+                        onMove(elem, x, y);
                         used = true;
                     }
                 }
@@ -7836,12 +7898,25 @@ public class GamepadView extends PickList {
         }
         if (mLayout == null) {
             mPointers.clear();
+            java.util.Arrays.fill(mKeyTouchTarget, NONE);
             return;
         }
         for (int i = 0; i < mPointers.size(); i++) {
             onUp(mPointers.valueAt(i));
         }
         mPointers.clear();
+        for (int i = 0; i < PadLayout.N; i++) {
+            int target = mKeyTouchTarget[i];
+            if (target == NONE) {
+                continue;
+            }
+            if (PadLayout.isUiButton(target)) {
+                mDown[target] = 0;
+            } else {
+                onUp(target);
+            }
+            mKeyTouchTarget[i] = NONE;
+        }
         // 扳机有可能停在按下状态（比如多指乱序抬起），兜底清一次，
         // 免得界面上滑块卡在半路、游戏里扳机一直扣着。
         // 兜底：万一某个摇杆瞬移后没走 onUp（比如手势被系统打断），
